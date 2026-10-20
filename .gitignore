@@ -1,0 +1,21 @@
+# Rust build and test output
+target/
+debug/
+*.rs.bk
+*.pdb
+mutants.out*/
+
+# Generated kernel evaluation files
+qemu.log
+/assignment_1/kernel_callback/user/eval.S
+
+# Local editor and operating-system files
+.idea/
+**/.vscode/*
+!**/.vscode/settings.json
+!**/.vscode/extensions.json
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
