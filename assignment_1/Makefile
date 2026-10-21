@@ -1,8 +1,8 @@
 .PHONY: prepare
 prepare:
-	cp answer/file.rs file/src/ans.rs
-	cp answer/kernel_callback.rs kernel_callback/src/ans.rs
-	cp answer/guard.rs guard/src/ans.rs
+	cp file/src/ans.rs answer/file.rs
+	cp kernel_callback/src/ans.rs answer/kernel_callback.rs
+	cp guard/src/ans.rs answer/guard.rs
 
 .PHONY: check_file
 check_file: prepare
