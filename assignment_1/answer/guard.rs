@@ -16,7 +16,28 @@ impl Slot {
     /// Allocate and subtract the number of slot. If the `number_slot` in `self` is than 0
     /// after the subtraction, it should return None.
     pub fn allocate_slot(&self, number_slot: i32) -> Option<SlotGuard> {
-        todo!()
+        if number_slot <= 0 {
+            return None;
+        }
+
+        let result =
+            self.number_slot
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |available| {
+                    if available >= number_slot {
+                        Some(available - number_slot)
+                    } else {
+                        None
+                    }
+                });
+
+        if result.is_err() {
+            return None;
+        }
+
+        Some(SlotGuard {
+            slot: self,
+            used_slot: number_slot,
+        })
     }
 
     /// Remaining slot
@@ -28,12 +49,15 @@ impl Slot {
 /// Slot Guard: If a guard is dropped, it will add number of slot to the `Slot` binding.
 ///
 /// Hint: [Lifetime Annotations in Struct Definitions](https://doc.rust-lang.org/book/ch10-03-lifetime-syntax.html#lifetime-annotations-in-struct-definitions).
-pub struct SlotGuard {}
+pub struct SlotGuard<'a> {
+    slot: &'a Slot,
+    used_slot: i32,
+}
 
-impl SlotGuard {
+impl<'a> SlotGuard<'a> {
     /// Gets the number of slot in this `SlotGuard``
     pub fn number_slot(&self) -> i32 {
-        todo!()
+        self.used_slot
     }
 
     fn new() -> Self {
@@ -41,8 +65,10 @@ impl SlotGuard {
     }
 }
 
-impl Drop for SlotGuard {
+impl<'a> Drop for SlotGuard<'a> {
     fn drop(&mut self) {
-        todo!()
+        self.slot
+            .number_slot
+            .fetch_add(self.used_slot, Ordering::Relaxed);
     }
 }
