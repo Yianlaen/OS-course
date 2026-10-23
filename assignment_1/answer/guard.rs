@@ -34,10 +34,7 @@ impl Slot {
             return None;
         }
 
-        Some(SlotGuard {
-            slot: self,
-            used_slot: number_slot,
-        })
+        Some(SlotGuard::new(self, number_slot))
     }
 
     /// Remaining slot
@@ -60,8 +57,8 @@ impl<'a> SlotGuard<'a> {
         self.used_slot
     }
 
-    fn new() -> Self {
-        todo!()
+    fn new(slot: &'a Slot, used_slot: i32) -> Self {
+        Self { slot, used_slot }
     }
 }
 
