@@ -10,7 +10,7 @@ pushd user || exit 1
 cp eval-template.S eval.S
 sed -i "s/Token:/Token: $token/g" eval.S
 
-riscv64-unknown-elf-gcc -static -nostdlib ./eval.S -o ../target/eval
+riscv64-unknown-elf-gcc -static -nostdlib -Wa,-mno-arch-attr ./eval.S -o ../target/eval
 popd || exit 1
 
 cargo osdk run --target-arch=riscv64 | tee "target/out.log"
