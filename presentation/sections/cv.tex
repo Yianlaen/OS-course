@@ -1,0 +1,361 @@
+% OSTEP Chapter 30: condition variables.
+\section{Condition variables}
+\begin{frame}[label=cv-title]
+  \sectionpage
+  \begin{center}Sleep until shared state permits progress.\end{center}
+  \srcnote{OSTEP, Chapter 30, Sections 30.1--30.4; \url{https://pages.cs.wisc.edu/~remzi/OSTEP/threads-cv.pdf}}{Follow the chapter's progression: join, two failed variants, producer/consumer, and covering conditions. A condition variable is a waiting mechanism; the predicate lives in shared state.}
+\end{frame}
+
+\begin{frame}[fragile,label=spin-wait]{Waiting by spinning}
+\begin{lstlisting}[style=code]
+// OSTEP illustrative example
+volatile int done = 0;
+
+void *child(void *arg) {
+    printf("child\n");
+    done = 1;
+    return NULL;
+}
+
+// parent, after Pthread_create(...):
+while (done == 0)
+    ; // spin
+\end{lstlisting}
+\begin{itemize}
+  \item A long wait wastes CPU time.
+  \item \texttt{volatile} is not thread synchronization.
+\end{itemize}
+\important{We need a way to wait without running.}
+\srcnote{OSTEP Fig. 30.2; \url{https://pages.cs.wisc.edu/~remzi/OSTEP/threads-cv.pdf}}{The textbook's illustrative volatile example isolates the cost of spinning. It is not valid general C thread synchronization: concurrent ordinary accesses to done introduce a data race, and volatile supplies neither atomicity nor interthread ordering. Runnable C needs atomics or another synchronization mechanism. The parent creation and printing scaffolding is abbreviated.}
+\end{frame}
+
+\begin{frame}[fragile,label=cv-revisit]{A condition variable for join}
+\begin{columns}[T]
+\begin{column}{.48\textwidth}
+\textbf{Child: publish completion}
+\begin{lstlisting}[style=code]
+void thr_exit() {
+    Pthread_mutex_lock(&m);
+    done = 1;
+    Pthread_cond_signal(&c);
+    Pthread_mutex_unlock(&m);
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{.48\textwidth}
+\textbf{Parent: wait for completion}
+\begin{lstlisting}[style=code]
+void thr_join() {
+    Pthread_mutex_lock(&m);
+    while (done == 0)
+        Pthread_cond_wait(&c, &m);
+    Pthread_mutex_unlock(&m);
+}
+\end{lstlisting}
+\end{column}
+\end{columns}
+\medskip
+\begin{enumerate}
+  \item Enter \texttt{wait} holding the mutex.
+  \item Atomically release it and begin waiting.
+  \item Reacquire it before returning; recheck the predicate.
+\end{enumerate}
+\important{The mutex connects checking the state to going to sleep.}
+\srcnote{OSTEP Fig. 30.3; POSIX wait contract: \url{https://man7.org/linux/man-pages/man3/pthread_cond_wait.3p.html}}{Figure 30.3 uses while to recheck the predicate after every wakeup. Initialize done=0, m=PTHREAD\_MUTEX\_INITIALIZER, c=PTHREAD\_COND\_INITIALIZER before starting threads. All done accesses use m. Atomic release-and-block prevents a signal from slipping between these operations when the updater uses the same mutex. If the child finishes first, done prevents unnecessary waiting. The Pthread wrappers check the underlying API results.}
+\end{frame}
+
+\begin{frame}[fragile,label=cv-no-state]{Broken: no persistent state}
+\begin{columns}[T]
+\begin{column}{.48\textwidth}
+\textbf{Child}
+\begin{lstlisting}[style=code]
+void thr_exit() {
+    Pthread_mutex_lock(&m);
+    Pthread_cond_signal(&c);
+    Pthread_mutex_unlock(&m);
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{.48\textwidth}
+\textbf{Parent}
+\begin{lstlisting}[style=code]
+void thr_join() {
+    Pthread_mutex_lock(&m);
+    Pthread_cond_wait(&c, &m);
+    Pthread_mutex_unlock(&m);
+}
+\end{lstlisting}
+\end{column}
+\end{columns}
+\medskip
+\begin{enumerate}
+  \item Child signals before the parent waits: no waiter is present.
+  \item Parent later waits; no future signal is required to occur.
+\end{enumerate}
+\important{A signal is not stored for a future waiter; store \texttt{done}.}
+\srcnote{OSTEP Fig. 30.4; \url{https://pages.cs.wisc.edu/~remzi/OSTEP/threads-cv.pdf}}{Broken intentionally. Initialize the mutex and condition variable normally. A legal execution leaves the parent blocked indefinitely; spurious wakeups are possible but cannot be relied upon for progress. The condition variable does not remember an earlier notification.}
+\end{frame}
+
+\begin{frame}[fragile,label=cv-no-lock]{Broken: a gap between check and sleep}
+\begin{lstlisting}[style=code]
+// Hypothetical interface: NOT valid POSIX code
+void thr_exit() {
+    done = 1;
+    Pthread_cond_signal(&c);
+}
+
+void thr_join() {
+    if (done == 0)
+        Pthread_cond_wait(&c); // mutex missing
+}
+\end{lstlisting}
+\begin{enumerate}
+  \item Parent checks \texttt{done == 0}.
+  \item Child sets \texttt{done = 1} and signals; nobody is waiting.
+  \item Parent begins waiting after the signal.
+\end{enumerate}
+\important{Protect the predicate and use atomic unlock-and-wait.}
+\srcnote{OSTEP Fig. 30.5; POSIX: \url{https://man7.org/linux/man-pages/man3/pthread_cond_wait.3p.html}}{Conceptual broken pseudocode, as explicitly noted in OSTEP: POSIX wait requires a mutex owned by the caller. Initially done=0. Even making done atomic would not close this check/sleep gap; ordinary unprotected C accesses also introduce a data race. Signaling itself need not universally hold the mutex, but shared predicate updates and this waiting protocol must be synchronized.}
+\end{frame}
+
+\begin{frame}[fragile,label=producer-consumer]{A one-slot producer/consumer buffer}
+\begin{columns}[T]
+\begin{column}{.48\textwidth}
+\begin{lstlisting}[style=code]
+int buffer;
+int count = 0;
+
+void put(int value) {
+    assert(count == 0);
+    count = 1;
+    buffer = value;
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{.48\textwidth}
+\begin{lstlisting}[style=code]
+int get(void) {
+    assert(count == 1);
+    count = 0;
+    return buffer;
+}
+\end{lstlisting}
+\end{column}
+\end{columns}
+\begin{itemize}
+  \item Producer may put only when \texttt{count == 0}.
+  \item Consumer may get only when \texttt{count == 1}.
+  \item Mutual exclusion alone does not wait for these conditions.
+\end{itemize}
+\important{A lock protects access; a condition variable coordinates when.}
+\srcnote{OSTEP Figs. 30.6--30.7; \url{https://pages.cs.wisc.edu/~remzi/OSTEP/threads-cv.pdf}}{Initially count=0; buffer is read only after a put. These helpers require the caller to hold the shared mutex in subsequent slides. Producers and consumers repeat their operations; loops is the configured iteration count in subsequent listings. Worker return scaffolding is omitted as in the textbook.}
+\end{frame}
+
+\begin{frame}[fragile,label=pc-broken-if]{Broken v1: \texttt{if} does not recheck}
+\begin{columns}[T]
+\begin{column}{.48\textwidth}
+\textbf{Producer ($P$)}
+\begin{lstlisting}[style=code]
+void *producer(void *arg) {
+    int i;
+    for (i = 0; i < loops; i++) {
+        Pthread_mutex_lock(&mutex);
+        if (count == 1)
+            Pthread_cond_wait(&cond, &mutex);
+        put(i);
+        Pthread_cond_signal(&cond);
+        Pthread_mutex_unlock(&mutex);
+    }
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{.48\textwidth}
+\textbf{Consumers ($C_1$, $C_2$)}
+\begin{lstlisting}[style=code]
+void *consumer(void *arg) {
+    int i;
+    for (i = 0; i < loops; i++) {
+        Pthread_mutex_lock(&mutex);
+        if (count == 0)
+            Pthread_cond_wait(&cond, &mutex);
+        int tmp = get();
+        Pthread_cond_signal(&cond);
+        Pthread_mutex_unlock(&mutex);
+        printf("%d\n", tmp);
+    }
+}
+\end{lstlisting}
+\end{column}
+\end{columns}
+\small
+\begin{enumerate}
+  \item $C_1$ waits. $P$ puts an item, signals $C_1$, then unlocks.
+  \item $P$ loops, sees the full slot, and waits.
+  \item $C_2$ gets the item before $C_1$ reacquires the mutex.
+  \item $C_1$ returns from wait and calls \texttt{get()} on an empty slot.
+\end{enumerate}
+\important{Holding the mutex on return does not make an old predicate true.}
+\srcnote{OSTEP Figs. 30.8--30.9; \url{https://pages.cs.wisc.edu/~remzi/OSTEP/threads-cv.pdf}}{Initially count=0; initialize cond and mutex. Two consumers and a repeating producer. Both functions are shown, following Figure 30.8; both use the same cond and mutex. The producer waits if the slot is full, then puts and signals; consumers wait if empty, then get and signal. C2 signals P after consuming. Every actual predicate access and buffer operation holds the mutex: the bug is failure to recheck, not simultaneous buffer access.}
+\end{frame}
+
+\begin{frame}[label=mesa-hoare]{What does a notification promise?}
+\begin{tabular}{@{}p{.23\textwidth}p{.69\textwidth}@{}}
+\toprule
+Hoare style & Immediate monitor handoff to the notified waiter.\\[1ex]
+Mesa style & Notification makes a waiter eligible; it runs later after reacquiring the lock.\\
+\bottomrule
+\end{tabular}
+\medskip
+\begin{itemize}
+  \item Other threads may change the predicate before a waiter resumes.
+  \item POSIX, C++, Rust, and Java waiting APIs require the recheck discipline.
+  \item Spurious wakeups give another reason to use a loop.
+\end{itemize}
+\important{Wake up, acquire the mutex, and test again.}
+\srcnote{OSTEP Section 30.2; Lampson and Redell, Experience with Processes and Monitors in Mesa (1980). Contracts: \url{https://man7.org/linux/man-pages/man3/pthread_cond_wait.3p.html} ; \url{https://eel.is/c++draft/thread.condition.condvar} ; \url{https://doc.rust-lang.org/std/sync/struct.Condvar.html} ; \url{https://docs.oracle.com/en/java/javase/26/docs/api/java.base/java/util/concurrent/locks/Condition.html}}{The 1980 date identifies the Mesa paper, not the invention of condition variables. Hoare's 1974 monitor model hands control to a waiter; Mesa notification permits deferred execution. Modern contracts permit spurious wakeups and provide loops or predicate-based waits. Java Condition implementations may document specialized semantics; this slide states the safe discipline for its general contract, not a universal scheduling guarantee for every implementation.}
+\end{frame}
+
+\begin{frame}[fragile,label=pc-broken-one-cv]{Broken v2: one queue can wake the wrong group}
+\begin{columns}[T]
+\begin{column}{.48\textwidth}
+\textbf{Producer ($P$)}
+\begin{lstlisting}[style=code]
+void *producer(void *arg) {
+    int i;
+    for (i = 0; i < loops; i++) {
+        Pthread_mutex_lock(&mutex);
+        while (count == 1)
+            Pthread_cond_wait(&cond, &mutex);
+        put(i);
+        Pthread_cond_signal(&cond);
+        Pthread_mutex_unlock(&mutex);
+    }
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{.48\textwidth}
+\textbf{Consumers ($C_1$, $C_2$)}
+\begin{lstlisting}[style=code]
+void *consumer(void *arg) {
+    int i;
+    for (i = 0; i < loops; i++) {
+        Pthread_mutex_lock(&mutex);
+        while (count == 0)
+            Pthread_cond_wait(&cond, &mutex);
+        int tmp = get();
+        Pthread_cond_signal(&cond);
+        Pthread_mutex_unlock(&mutex);
+        printf("%d\n", tmp);
+    }
+}
+\end{lstlisting}
+\end{column}
+\end{columns}
+\small
+\begin{enumerate}
+  \item $C_1,C_2$ wait on empty. $P$ puts, signals $C_1$, unlocks.
+  \item $P$ loops and waits on full, before $C_1$ resumes.
+  \item $C_1$ gets the item, signals $C_2$ (legal), unlocks, loops, waits.
+  \item $C_2$ rechecks empty and waits. $P$ remains asleep.
+\end{enumerate}
+\important{All three can sleep while the producer could make progress.}
+\srcnote{OSTEP Figs. 30.10--30.11; \url{https://pages.cs.wisc.edu/~remzi/OSTEP/threads-cv.pdf}}{Initially count=0; one initialized cond and mutex. Producer and consumers have more iterations to execute. At C1's signal, both C2 and P are waiting on cond; the API does not require choosing the producer. This exact legal schedule needs no spurious wakeup. While fixes safety of get, but a single signal to a mixed wait set can still prevent progress.}
+\end{frame}
+
+\begin{frame}[fragile,label=pc-correct]{Two condition variables and \texttt{while}}
+\begin{columns}[T]
+\begin{column}{.48\textwidth}
+\textbf{Producer}
+\begin{lstlisting}[style=code]
+void *producer(void *arg) {
+    int i;
+    for (i = 0; i < loops; i++) {
+        Pthread_mutex_lock(&mutex);
+        while (count == 1)
+            Pthread_cond_wait(
+                &empty, &mutex);
+        put(i);
+        Pthread_cond_signal(&fill);
+        Pthread_mutex_unlock(&mutex);
+    }
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{.48\textwidth}
+\textbf{Consumer}
+\begin{lstlisting}[style=code]
+void *consumer(void *arg) {
+    int i;
+    for (i = 0; i < loops; i++) {
+        Pthread_mutex_lock(&mutex);
+        while (count == 0)
+            Pthread_cond_wait(
+                &fill, &mutex);
+        int tmp = get();
+        Pthread_cond_signal(&empty);
+        Pthread_mutex_unlock(&mutex);
+        printf("%d\n", tmp);
+    }
+}
+\end{lstlisting}
+\end{column}
+\end{columns}
+\medskip
+\begin{itemize}
+  \item \texttt{empty}: producers wait for room; consumers notify.
+  \item \texttt{fill}: consumers wait for data; producers notify.
+  \item One mutex protects every predicate check and buffer update.
+\end{itemize}
+\important{Separate wait sets direct each notification to the right group.}
+\srcnote{OSTEP Fig. 30.12; generalization in Figs. 30.13--30.14; \url{https://pages.cs.wisc.edu/~remzi/OSTEP/threads-cv.pdf}}{Original OSTEP names empty and fill retained. Initially count=0; initialize both CVs and the one mutex. put/get are the earlier one-slot helpers and run only under mutex. loops is the configured iteration count; printing occurs outside the lock. The displayed equal loop counts assume one producer and one consumer, or equal numbers of each. With unequal worker counts, balance the total produced/consumed items or add a termination protocol; condition variables do not create missing work. Worker return scaffolding is omitted as in the textbook. For MAX slots, use a circular buffer, increment/decrement count, and have producers wait while count==MAX; consumers still wait while count==0. This is the chapter's multi-slot extension.}
+\end{frame}
+
+\begin{frame}[fragile,label=covering]{Covering conditions: whom should we wake?}
+\begin{columns}[T]
+\begin{column}{.56\textwidth}
+\begin{lstlisting}[style=code]
+int bytesLeft = MAX_HEAP_SIZE;
+
+void *allocate(int size) {
+    Pthread_mutex_lock(&m);
+    while (bytesLeft < size)
+        Pthread_cond_wait(&c, &m);
+    void *ptr = ...; // get memory
+    bytesLeft -= size;
+    Pthread_mutex_unlock(&m);
+    return ptr;
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{.42\textwidth}
+\begin{lstlisting}[style=code]
+void free(void *ptr, int size) {
+    Pthread_mutex_lock(&m);
+    // return memory to heap
+    bytesLeft += size;
+    Pthread_cond_signal(&c);
+    Pthread_mutex_unlock(&m);
+}
+\end{lstlisting}
+\end{column}
+\end{columns}
+\small
+With 0 bytes free, $A$ requests 100; $B$ requests 10.\par
+Returning 50 bytes may signal only $A$, leaving $B$ asleep.
+\important{One shared condition covers different requests.}
+\srcnote{OSTEP Section 30.3, Fig. 30.15; \url{https://pages.cs.wisc.edu/~remzi/OSTEP/threads-cv.pdf}}{Initialize m and c before use. The allocator starts with MAX\_HEAP\_SIZE bytes; the scenario begins after prior allocations leave zero bytes free. This is textbook pseudocode: the ellipsis stands for actual allocation, and the two-argument free is a teaching routine, not the standard C library signature. Assume free-byte count determines satisfiability; fragmentation is omitted. Signal may select A, which rechecks and sleeps, while eligible B remains blocked.}
+\end{frame}
+
+\begin{frame}[fragile,label=covering-broadcast]{Covering conditions: broadcast, then recheck}
+Replace the notification in \texttt{free()}:
+\begin{lstlisting}[style=code]
+Pthread_cond_broadcast(&c);
+\end{lstlisting}
+\begin{itemize}
+  \item Both $A$ and $B$ wake and reacquire \texttt{m}, one at a time.
+  \item Each rechecks \texttt{while (bytesLeft < size)}.
+  \item $B$ can allocate 10 bytes; $A$ waits again.
+\end{itemize}
+\important{Broader notification costs extra wakeups and mutex contention.}
+\srcnote{OSTEP Section 30.3; \url{https://pages.cs.wisc.edu/~remzi/OSTEP/threads-cv.pdf}}{Broadcast replaces signal in the preceding free routine; state updates and notification still occur under m. Every waiter tests its own request after reacquiring the mutex. Ineligible waiters wake needlessly and compete for the mutex; no fairness guarantee is claimed.}
+\end{frame}

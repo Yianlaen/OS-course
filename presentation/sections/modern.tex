@@ -1,0 +1,73 @@
+% Frame label: modern-waits
+\begin{frame}[label=modern-waits]{Different APIs, the same waiting protocol}
+\small
+\begin{tabular}{@{}ll@{}}
+\toprule
+API & Wait while the predicate is false \\
+\midrule
+POSIX & \texttt{pthread\_cond\_wait(\&cv, \&m)} \\
+C++ & \texttt{cv.wait(lock, predicate)} \\
+Rust & \texttt{cv.wait\_while(guard, predicate\_false)} \\
+Java & \texttt{while (!ready) condition.await();} \\
+Python & \texttt{cv.wait\_for(predicate)} \\
+\bottomrule
+\end{tabular}
+\medskip
+
+Protect the state and test its predicate with the same lock.\par
+Waiting atomically releases that lock; returning reacquires it.
+\medskip
+
+\important{A notification stores no permit and reserves no resource.}
+\par Recheck after waking: another thread may act first.
+\srcnote{POSIX: \url{https://man7.org/linux/man-pages/man3/pthread_cond_wait.3p.html}; C++: \url{https://eel.is/c++draft/thread.condition.condvar}; Rust: \url{https://doc.rust-lang.org/std/sync/struct.Condvar.html}; Java: \url{https://docs.oracle.com/en/java/javase/26/docs/api/java.base/java/util/concurrent/locks/Condition.html}; Python: \url{https://docs.python.org/3/library/threading.html}.}{The predicate lives in application state; the CV contains waiters. These APIs provide the same basic release/wait/reacquire protocol. Explain one convention difference: Rust wait\_while means keep waiting while true; C++ and Python predicate helpers wait until true. Spurious wakeups and competing threads both require rechecking. Notification does not reserve an item. Notify-under-lock rules vary by API; C++ permits notification after unlocking. Concurrent waiters must obey the interface's mutex-association rules. Java implementations may document specialized semantics.}
+\end{frame}
+
+% Frame label: atomic-wait
+\begin{frame}[fragile,label=atomic-wait]{Beyond OSTEP: C++20 atomic waiting}
+\begin{lstlisting}[style=code,language=C++]
+std::atomic<bool> ready{false};
+int payload;  // initialized before threads start
+
+// Producer (once)
+payload = 42;
+ready.store(true);
+ready.notify_all();
+
+// Consumer
+ready.wait(false);
+use(payload);
+\end{lstlisting}
+\small
+The stored \texttt{true} survives an early notification.\par
+Default atomic ordering also publishes the payload.
+\medskip
+
+\important{Wait for a value change, not for an event count.}\par
+A transient $A\!\to\!B\!\to\!A$ can be missed.
+\srcnote{C++20 atomic waiting: \url{https://eel.is/c++draft/atomics.wait}; atomic operations: \url{https://eel.is/c++draft/atomics.types.operations}.}{This one-shot example assumes initialization before threads start, no reset to false, no later payload writes, and sufficient object lifetime. The default sequentially consistent store and wait provide release/acquire synchronization when wait observes true; notify itself does not publish data. wait returns only after observing a different value, despite possible internal spurious unblocking. A change without notification need not unblock an already sleeping waiter. Transient changes that return to the old value can be missed. This is not an event counter, and no portable guarantee requires a futex implementation. The linked working draft is live; the feature was introduced in C++20.}
+\end{frame}
+
+% Frame label: virtual-threads
+\begin{frame}[label=virtual-threads]{JDK 24: cheaper waiting, unchanged logic}
+\small
+\begin{tabular}{@{}p{0.29\textwidth}p{0.63\textwidth}@{}}
+\toprule
+Layer & What can stop running? \\
+\midrule
+Application & A virtual thread waits for a predicate. \\
+Java runtime & It can park/unmount the virtual thread and reuse its carrier. \\
+Operating system & Blocking an OS thread occupies that carrier until it resumes. \\
+\bottomrule
+\end{tabular}
+\medskip
+
+JDK 24 removes \texttt{synchronized}-monitor pinning:\par
+blocking inside \texttt{synchronized} can release the carrier.
+\medskip
+
+\important{Scheduling changes; mutex and condition logic stays.}\par
+Keep the lock, predicate loop, and notification protocol.\par
+Parking a virtual thread does not automatically release its locks.
+\srcnote{Oracle JDK 24 migration changes: \url{https://docs.oracle.com/en/java/javase/24/migrate/significant-changes-jdk-24.html}; virtual threads: \url{https://docs.oracle.com/en/java/javase/24/core/virtual-threads.html}.}{JDK 24 removed synchronized-monitor pinning: a virtual thread blocking inside synchronized can release its carrier for other work. This is a runtime improvement, not a new mutex or CV contract. Not every operation necessarily unmounts; native or foreign interaction can still pin. Holding a monitor across blocking I/O can still prevent another thread from entering that monitor. Object.wait releases its monitor and reacquires it before normal return; generic parking or I/O does not release application locks. No fairness or CPU-parallelism guarantee follows.}
+\end{frame}

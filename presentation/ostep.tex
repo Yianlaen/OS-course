@@ -1,0 +1,100 @@
+\documentclass[aspectratio=169,10pt]{beamer}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb,booktabs,array,tabularx}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc,decorations.pathreplacing}
+\usefonttheme{professionalfonts}
+\setbeamercolor{normal text}{fg=black,bg=white}
+\setbeamercolor{structure}{fg=black}
+\setbeamercolor{frametitle}{fg=black,bg=white}
+\setbeamercolor{block title}{fg=black,bg=black!8}
+\setbeamercolor{block body}{fg=black,bg=black!3}
+\setbeamerfont{frametitle}{size=\large,series=\bfseries}
+\setbeamerfont{title}{size=\LARGE,series=\bfseries}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{headline}{}
+\setbeamertemplate{footline}{}
+\setbeamertemplate{section page}{\centering{\Large\bfseries\insertsection}\par}
+\setbeamertemplate{itemize item}{\small\textbullet}
+\setbeamersize{text margin left=8mm,text margin right=8mm}
+\setlength{\parskip}{.35em}
+\lstdefinestyle{code}{language=C,basicstyle=\ttfamily\footnotesize,
+ keywordstyle=\bfseries,commentstyle=\color{black!60},stringstyle=\color{black},
+ columns=fullflexible,keepspaces=true,showstringspaces=false,
+ aboveskip=.4em,belowskip=.4em,tabsize=2,breaklines=false}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\important}[1]{\par\medskip\textbf{#1}}
+\newcommand{\srcnote}[2]{\note{\small #2\par\medskip{\scriptsize #1}}}
+\tikzset{nodebox/.style={draw,minimum height=7mm,minimum width=16mm,align=center},
+ arr/.style={-{Latex[length=2mm]},thin},held/.style={fill=black!18}}
+\ifdefined\NOTESONLY
+ \setbeameroption{show only notes}
+ \setbeamertemplate{note page}{
+  \vspace*{4mm}
+  \noindent\begin{minipage}{\linewidth}\raggedright
+   {\small\bfseries Frame \insertframenumber\quad\insertframetitle}\par\medskip
+   \insertnote
+  \end{minipage}
+ }
+\else
+ \setbeameroption{hide notes}
+\fi
+\ifdefined\SHORTDECK
+ \includeonlyframes{title,toc,memory,posix-create,lock-metrics,tas,futex-key,cv-revisit,producer-consumer,pc-broken-if,pc-correct,thanks}
+\fi
+\title{Thread API, Locks, and Condition Variables}
+\subtitle{Operating Systems: Three Easy Pieces}
+\author{}
+\date{}
+\begin{document}
+
+% User TOC 1.
+\begin{frame}[label=title]
+ \titlepage
+ \srcnote{OSTEP Chapters 26--30; assigned core: 27, 28, 30.}{This is the expanded deck requested by the outline. It is designed for roughly 30--40 minutes of explanation, plus audience questions, rather than a complete six-minute walkthrough. A separate short route selects twelve frames.}
+\end{frame}
+
+% User TOC 2.
+\begin{frame}[label=toc]{Contents}
+ \ifdefined\SHORTDECK
+  \tableofcontents[hideallsubsections,sections={1-4}]
+ \else
+  \tableofcontents[hideallsubsections]
+ \fi
+ \srcnote{OSTEP: Thread API; Locks; Lock-based Concurrent Data Structures; Condition Variables.}{The structure follows the requested parts: memory model, POSIX interfaces, lock mechanisms and fairness, lock-based lists, condition-variable failures and fixes, then modern waiting abstractions.}
+\end{frame}
+
+\section{Thread memory model}
+
+% User TOC 3. Original Figure 26.1, not a new address-space diagram.
+\begin{frame}[label=memory]{Thread memory model}
+ \begin{columns}[T,onlytextwidth]
+  \begin{column}{.47\textwidth}\centering
+   \textbf{Single-threaded}\par\smallskip
+   \includegraphics[height=5.3cm]{assets/ostep_ch26_fig26_1_single_threaded.png}
+  \end{column}
+  \begin{column}{.47\textwidth}\centering
+   \textbf{Multithreaded}\par\smallskip
+   \includegraphics[height=5.3cm]{assets/ostep_ch26_fig26_1_multi_threaded.png}
+  \end{column}
+ \end{columns}
+ \begin{center}\small Shared code and heap; separate stacks and register state.\end{center}
+ \srcnote{OSTEP Chapter 26, Figure 26.1, printed page 2. Original panels by Remzi H. Arpaci-Dusseau and Andrea C. Arpaci-Dusseau. \url{https://pages.cs.wisc.edu/~remzi/OSTEP/threads-intro.pdf}}{The panels compare alternative process layouts. Multiple thread stacks remain in one address space with shared code and heap. Registers and program counters are per-thread but are not drawn. A stack allocation is not a memory-protection boundary. Address values increase downward. Sharing makes communication cheap, and multiple CPUs can run threads in parallel. The cost is synchronization: conflicting accesses race without coordination. The assigned chapters form a useful progression: create/control threads, protect shared invariants, then wait for state changes. That is a likely teaching rationale, not a claim about the instructor's exact intention.}
+\end{frame}
+
+\input{sections/posix.tex}
+\input{sections/locks.tex}
+\input{sections/cv.tex}
+\section{Beyond OSTEP: modern waiting APIs}
+\input{sections/modern.tex}
+
+% User TOC 31.
+\begin{frame}[label=thanks]
+ \centering
+ {\LARGE\bfseries Thank you}\par\bigskip
+ {\Large Questions?}
+ \srcnote{Sources and outline coverage are listed in README.md and sources.md.}{Reserve two minutes for audience Q\&A here. Distinguish safety, fairness, and CPU cost in answers. Explain that a wakeup is not ownership, an atomic instruction is not an admission policy, and a predicate is not stored inside the condition variable.}
+\end{frame}
+\end{document}

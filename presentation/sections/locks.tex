@@ -1,0 +1,462 @@
+\section{Locks and lock-based lists}
+
+% User TOC 6.
+\begin{frame}[label=locks-title]
+ \sectionpage
+ \begin{center}How can we build an efficient lock?\end{center}
+ \srcnote{OSTEP Chapter 28, opening crux. \url{https://pages.cs.wisc.edu/~remzi/OSTEP/threads-locks.pdf}}{A lock controls admission to a critical section. We will separate three questions: whether mutual exclusion holds, which contender gets admitted, and how much CPU or OS overhead waiting costs. Hardware atomicity and OS scheduling support solve different parts.}
+\end{frame}
+
+% User TOC 7.
+\begin{frame}[label=lock-metrics]{Evaluating a lock}
+ \begin{tabularx}{\textwidth}{@{}lY@{}}
+  \toprule
+  Criterion & Question \\
+  \midrule
+  Correctness & Can two threads enter the critical section together? \\
+  Fairness & Can a particular contender starve or be repeatedly overtaken? \\
+  Performance & What do acquisition, contention, and waiting cost? \\
+  \bottomrule
+ \end{tabularx}
+ \medskip
+ \begin{itemize}
+  \item Uncontended versus contended.
+  \item One CPU versus multiple CPUs; runnable threads versus available CPUs.
+ \end{itemize}
+ \srcnote{OSTEP \S28.4.}{A correct lock need not be FIFO, starvation-free, or fast. Lock fairness and scheduler fairness are different. Performance comparisons need workload, critical-section duration, CPU count, and oversubscription assumptions. No measurements are fabricated in this deck.}
+\end{frame}
+
+% User TOC 8.
+\begin{frame}[fragile,label=load-store-failure]{Load/store lock: the check--claim gap}
+ \begin{columns}[T,onlytextwidth]
+  \begin{column}{.48\textwidth}
+\begin{lstlisting}[style=code]
+void lock(lock_t *mutex) {
+    while (mutex->flag == 1)
+        ;
+    mutex->flag = 1;
+}
+
+void unlock(lock_t *mutex) {
+    mutex->flag = 0;
+}
+\end{lstlisting}
+  \end{column}
+  \begin{column}{.48\textwidth}
+   \begin{tabular}{@{}lll@{}}\toprule
+    Step & Thread A & Thread B \\\midrule
+    1 & reads 0 & \\
+    2 & & reads 0 \\
+    3 & writes 1; enters & \\
+    4 & & writes 1; enters \\\bottomrule
+   \end{tabular}
+  \end{column}
+ \end{columns}
+ \important{Broken: separate test and set operations do not establish ownership.}
+ \srcnote{OSTEP \S28.6, Figures 28.1--28.2.}{Book function and field names retained; initialization sets mutex->flag=0. lock\_t contains an integer flag. The trace fails even assuming individual accesses are atomic and ordered. Real ordinary C accesses also have a language-level data race and undefined behavior. This refutes the simple one-flag algorithm, not every read/write mutual-exclusion algorithm.}
+\end{frame}
+
+% User TOC 9a. Split algorithm from its modern memory-model failure.
+\begin{frame}[fragile,label=peterson]{Peterson: intent flags and a tie-breaker}
+\begin{lstlisting}[style=code]
+void lock() {
+    flag[self] = 1;
+    turn = 1 - self;
+    while ((flag[1-self] == 1) && (turn == 1 - self))
+        ;
+}
+
+void unlock() {
+    flag[self] = 0;
+}
+\end{lstlisting}
+ \begin{itemize}
+  \item \texttt{flag}: intent to enter; \texttt{turn}: yield priority on a tie.
+  \item Mutual exclusion and bounded overtaking in the ordered model.
+  \item Two threads; \texttt{self} is 0 or 1.
+ \end{itemize}
+ \srcnote{OSTEP Peterson aside between \S\S28.7--28.8.}{Book algorithm retained. Before starting threads, init sets both flags and turn to zero. The proof assumes sequentially consistent atomic accesses. Bounded overtaking is not a wall-clock latency bound: scheduling and critical-section completion matter. The next slide explains why this is not a portable ordinary-C implementation on modern systems.}
+\end{frame}
+
+% User TOC 9b.
+\begin{frame}[label=peterson-memory]{Modern memory: both flag reads may see zero}
+ \begin{tabularx}{\textwidth}{@{}YY@{}}\toprule
+  Thread 0 & Thread 1 \\\midrule
+  \texttt{flag[0] = 1;} & \texttt{flag[1] = 1;} \\
+  \texttt{turn = 1;} & \texttt{turn = 0;} \\
+  reads \texttt{flag[1] == 0} & reads \texttt{flag[0] == 0} \\
+  enters & enters \\\bottomrule
+ \end{tabularx}
+ \begin{itemize}
+  \item Store buffering can hide each intent store from the other CPU.
+  \item Arm permits weak ordering; x86 also permits this store--load pattern.
+  \item C/C++ plain shared variables: data races, not merely hardware reordering.
+ \end{itemize}
+ \important{Use atomics with a justified ordering; volatile alone is insufficient.}
+ \srcnote{OSTEP Peterson aside; Arm Memory ordering, \url{https://support.arm.com/documentation/102336/0100/Memory-ordering}; Intel SDM Vol. 3A \S8.2.3.4; C11 draft N1570 \S5.1.2.4.}{This is an architectural store-buffering illustration, not an execution claimed to be valid for racy C. Each thread can bypass the while because the other flag looks false, regardless of turn. x86 TSO is stronger than Arm's model but is not sequential consistency. A hardware fence alone does not cure a C data race. Making variables merely relaxed atomics is also insufficient; seq-cst atomics for the whole textbook protocol provide a clearer teaching repair.}
+\end{frame}
+
+% User TOC 10.
+\begin{frame}[fragile,label=tas]{Test-and-set: atomic, but not fair}
+\begin{lstlisting}[style=code]
+void lock(lock_t *lock) {
+    while (TestAndSet(&lock->flag, 1) == 1)
+        ; // spin-wait
+}
+
+void unlock(lock_t *lock) {
+    lock->flag = 0;
+}
+\end{lstlisting}
+ \begin{itemize}
+  \item \texttt{TestAndSet}: return the old value and store 1 atomically.
+  \item Old 0: acquired. Old 1: keep spinning.
+  \item Every release starts another race; repeated overtaking is possible.
+ \end{itemize}
+ \important{Mutual exclusion does not imply starvation-freedom.}
+ \srcnote{OSTEP \S\S28.7--28.8, Figure 28.3.}{Book function/field names retained. init sets lock->flag=0. These are OSTEP abstract operations, not complete portable C atomics. Real publication requires acquire/release ordering. Repeated atomic updates can generate cache-coherence traffic. An unlucky thread can lose repeatedly even if all threads are scheduled; starvation is possible, not inevitable.}
+\end{frame}
+
+% User TOC 11.
+\begin{frame}[label=other-atomics]{Other atomic operations: mechanism versus policy}
+ \small
+ \begin{tabularx}{\textwidth}{@{}lYY@{}}\toprule
+  Primitive & Mechanism & Fairness of a simple retry lock \\\midrule
+  Compare-and-swap & Update only if value matches expected & No FIFO / starvation guarantee \\
+  LL/SC & Store only if reservation is still valid & Retry can repeatedly fail \\
+  Fetch-and-add & Return old value and increment & Unique tickets; order comes from the ticket protocol \\\bottomrule
+ \end{tabularx}
+ \medskip
+ \normalsize
+ \important{A stronger atomic instruction does not by itself choose the next owner.}
+ \srcnote{OSTEP \S\S28.9--28.11.}{The textbook CAS returns the old value; C11/C++ compare-exchange API conventions differ and should not be confused. LL/SC reservations can fail for reasons beyond a write to the exact same source-level variable; actual architectures define reservation granules and failure rules. Fetch-and-add enables, but does not alone constitute, a fair lock.}
+\end{frame}
+
+% User TOC 12.
+\begin{frame}[fragile,label=ticket]{Ticket lock: FIFO admission still spins}
+ \begin{columns}[T,onlytextwidth]
+  \begin{column}{.55\textwidth}
+\begin{lstlisting}[style=code]
+void lock(lock_t *lock) {
+    int myturn =
+        FetchAndAdd(&lock->ticket);
+    while (lock->turn != myturn)
+        ; // spin
+}
+
+void unlock(lock_t *lock) {
+    lock->turn = lock->turn + 1;
+}
+\end{lstlisting}
+  \end{column}
+  \begin{column}{.41\textwidth}
+   \begin{tikzpicture}[node distance=3mm]
+    \node[nodebox,held] (a) {17\\owner};
+    \node[nodebox,right=of a] (b) {18\\next};
+    \node[nodebox,right=of b] (c) {19\\later};
+    \draw[arr] (a)--(b);\draw[arr] (b)--(c);
+   \end{tikzpicture}
+   \par\medskip
+   \texttt{lock->turn = 17}\par
+   A preempted owner or next ticket holder delays everyone behind it.
+  \end{column}
+ \end{columns}
+ \important{FIFO by ticket assignment; waiting still consumes CPU.}
+ \srcnote{OSTEP \S\S28.11--28.12, Figure 28.7.}{Book names ticket, turn, and myturn retained. lock\_init sets ticket and turn to zero. FetchAndAdd returns the previous counter and increments it atomically. Assume appropriate atomic accesses/order and no counter wrap. Assignment order determines FIFO. Threads ahead must finish and the next holder must run; fairness does not avoid polling, cache traffic, or convoying.}
+\end{frame}
+
+% User TOC 13.
+\begin{frame}[fragile,label=yield]{Yield: runnable, not waiting on the lock}
+\begin{lstlisting}[style=code]
+void lock() {
+    while (TestAndSet(&flag, 1) == 1)
+        yield(); // give up the CPU
+}
+
+void unlock() {
+    flag = 0;
+}
+\end{lstlisting}
+ \begin{itemize}
+  \item Running $\rightarrow$ ready; the scheduler may run it again too soon.
+  \item Many contenders can repeatedly fail and context-switch.
+  \item No admission order; starvation is still possible.
+ \end{itemize}
+ \important{A fair scheduler does not guarantee fair lock acquisition.}
+ \srcnote{OSTEP \S28.13, Figure 28.8.}{Book lock and unlock routines retained; init sets flag=0. yield is the chapter's abstract OS scheduling action, not queue registration or conditional sleep. It can avoid wasting a full time slice, but contenders may still run, fail, and yield repeatedly. It does not guarantee the owner runs next.}
+\end{frame}
+
+% User TOC 14.
+\begin{frame}[fragile,label=queue-lock]{Queued parking: acquire or join the queue}
+ \begin{columns}[T,onlytextwidth]
+  \begin{column}{.59\textwidth}
+\begin{lstlisting}[style=code]
+void lock(lock_t *m) {
+    while (TestAndSet(&m->guard, 1) == 1)
+        ;
+    if (m->flag == 0) {
+        m->flag = 1;
+        m->guard = 0;
+    } else {
+        queue_add(m->q, gettid());
+        setpark(); // OSTEP's correction
+        m->guard = 0;
+        park();
+    }
+}
+\end{lstlisting}
+  \end{column}
+  \begin{column}{.37\textwidth}
+   \texttt{flag}: lock ownership.\par
+   \texttt{guard}: protects flag and queue.\par
+   \texttt{q}: waiting thread IDs.\par\medskip
+   Prepare to sleep before releasing the guard.
+  \end{column}
+ \end{columns}
+ \important{Parking blocks the caller; yielding leaves it ready.}
+ \srcnote{OSTEP \S28.14, Figure 28.9 plus the setpark correction on the following page.}{Book lock body with its subsequent setpark fix integrated. Initialization sets flag=guard=0 and initializes q. gettid returns the caller's thread ID. The small guard itself spins; release it before park so unlock can progress. The queue's early-wakeup race is explained after unlock. Abstract atomic and OS helper semantics are assumed, rather than portable ordinary-C memory accesses.}
+\end{frame}
+
+\begin{frame}[fragile,label=queue-unlock]{Queued parking: hand ownership to the next waiter}
+ \begin{columns}[T,onlytextwidth]
+  \begin{column}{.57\textwidth}
+\begin{lstlisting}[style=code]
+void unlock(lock_t *m) {
+    while (TestAndSet(&m->guard, 1) == 1)
+        ;
+    if (queue_empty(m->q))
+        m->flag = 0;
+    else
+        unpark(queue_remove(m->q));
+    m->guard = 0;
+}
+\end{lstlisting}
+  \end{column}
+  \begin{column}{.39\textwidth}
+   \begin{tikzpicture}[node distance=3mm]
+    \node[nodebox,held] (owner) {owner};
+    \node[nodebox,right=of owner] (a) {T1};
+    \node[nodebox,right=of a] (b) {T2};
+    \draw[arr](owner)--node[above=4mm,font=\scriptsize]{handoff}(a);
+    \draw[arr](a)--(b);
+   \end{tikzpicture}
+   \par\medskip
+   Waiters exist: keep \texttt{flag = 1}.\par
+   No waiter: clear \texttt{flag}.
+  \end{column}
+ \end{columns}
+ \important{FIFO after enqueueing, if the queue is FIFO.}
+ \srcnote{OSTEP Figure 28.9, unlock routine.}{Book unlock body retained. The dequeued thread returns from park owning the lock: flag stays set during handoff. New arrivals cannot acquire a free flag ahead of that chosen waiter. This is distinct from the futex wake-and-retry example. Fairness applies after enqueueing; the test-and-set guard may starve a thread before enqueue, and scheduler progress remains required.}
+\end{frame}
+
+% Addition: the source's wakeup/waiting race must not be hidden.
+\begin{frame}[label=setpark-race]{Queued parking: close the early-wakeup race}
+ \begin{columns}[T,onlytextwidth]
+  \begin{column}{.48\textwidth}
+   \textbf{Without preparation}\par
+   \begin{enumerate}
+    \item Waiter queues, releases guard.
+    \item Owner unlocks and unparks it.
+    \item Waiter finally parks: too late.
+   \end{enumerate}
+  \end{column}
+  \begin{column}{.48\textwidth}
+   \textbf{Correct sequence}\par
+   \texttt{queue\_add(m->q, gettid());}\par
+   \texttt{setpark();}\par
+   \texttt{m->guard = 0;}\par
+   \texttt{park();}\par\medskip
+   Early \texttt{unpark()} makes the subsequent \texttt{park()} return immediately.
+  \end{column}
+ \end{columns}
+ \important{Preparing the sleep must precede releasing the metadata guard.}
+ \srcnote{OSTEP \S28.14, wakeup/waiting race and Solaris setpark.}{The early notification must not disappear between releasing guard and becoming asleep. The preparation primitive remembers the imminent park. This is the chapter's conceptual Solaris support, not an assertion that every OS has a call named setpark. The same check/sleep-gap problem reappears in futexes and condition variables.}
+\end{frame}
+
+% User TOC 15a.
+\begin{frame}[fragile,label=futex-lock]{Futex: the word and the fast path}
+ \begin{center}
+ \begin{tikzpicture}
+  \node[draw,minimum width=22mm,minimum height=12mm,align=center] (held) {bit 31\\held};
+  \node[draw,right=0mm of held,minimum width=78mm,minimum height=12mm,align=center] {bits 0--30\\waiter count};
+ \end{tikzpicture}
+ \end{center}
+\begin{lstlisting}[style=code]
+void mutex_lock (int *mutex) {
+    int v;
+    if (atomic_bit_test_set (mutex, 31) == 0)
+        return;
+    atomic_increment (mutex);
+    // continue on next slide
+\end{lstlisting}
+ \begin{itemize}
+  \item Test old bit 31 and set it to 1 atomically.
+  \item Old bit = 0: acquired. Otherwise increment the waiter count.
+ \end{itemize}
+ \srcnote{OSTEP \S28.15, Figure 28.10, first part. \url{https://pages.cs.wisc.edu/~remzi/OSTEP/threads-locks.pdf}}{This is the book's historical NPTL example; initialization sets the whole 32-bit word to zero. The function continues on the next slide. atomic\_bit\_test\_set returns the old bit, not the old word. Bit 31 is the sign/held bit. Low bits count registered slow-path contenders, which may be running, retrying, or sleeping; they are not an exact kernel-sleeper count. OSTEP's named atomic helpers and ordering are assumed. This is not a claim about every current libc implementation or portable signed C arithmetic.}
+\end{frame}
+
+\begin{frame}[fragile,label=futex-wait]{Futex: retry, then sleep if still locked}
+\begin{lstlisting}[style=code]
+    // mutex_lock(), continued
+    while (1) {
+        if (atomic_bit_test_set (mutex, 31) == 0) {
+            atomic_decrement (mutex);
+            return;
+        }
+        v = *mutex;
+        if (v >= 0)
+            continue;
+        futex_wait (mutex, v);
+    }
+}
+\end{lstlisting}
+ \begin{itemize}
+  \item On acquisition: decrement the waiter count and return.
+  \item \texttt{v >= 0}: held bit clear; retry instead of sleeping.
+  \item Otherwise wait only if the whole word still matches \texttt{v}.
+ \end{itemize}
+ \srcnote{OSTEP Figure 28.10, mutex\_lock continuation.}{Book operations and branch order retained, with comments abbreviated. A nonnegative word may still contain registered contenders but has no owner; sleeping on it could leave no owner to issue the next wake. futex\_wait atomically compares the word to v and begins waiting only if it still matches. An intervening unlock changes the value, closing the check/sleep gap. After any wait return, retry acquisition. A wakeup grants no ownership and does not guarantee FIFO; new arrivals may acquire first. Assume the book's intended 32-bit atomic memory model, no counter overflow, and suitable platform/error handling.}
+\end{frame}
+
+\begin{frame}[fragile,label=futex-unlock]{Futex: clear the held bit; wake if needed}
+\begin{lstlisting}[style=code]
+void mutex_unlock (int *mutex) {
+    if (atomic_add_zero (mutex, 0x80000000))
+        return;
+    futex_wake (mutex);
+}
+\end{lstlisting}
+ \small
+ \begin{tabularx}{\textwidth}{@{}YYY@{}}\toprule
+  Before unlock & After adding \texttt{0x80000000} & Action \\\midrule
+  Held, count 0 & Free, count 0: word is zero & Return; no syscall \\
+  Held, count 2 & Free, count 2: word is nonzero & Wake one contender \\\bottomrule
+ \end{tabularx}
+ \normalsize
+ \important{\texttt{atomic\_add\_zero}: true if the resulting word is zero.}
+ \srcnote{OSTEP Figure 28.10, mutex\_unlock.}{Book unlock body retained. Under its 32-bit atomic-word arithmetic, adding 0x80000000 clears the set high bit while preserving the low count. The helper returns whether the resulting word equals zero, not the old or new integer value. A zero result means no registered slow-path contender. Otherwise the book's one-argument futex\_wake helper wakes up to one thread; actual Linux futex ABI details are hidden. A wakeup grants no ownership. A counted contender may not yet have slept, but expected-value checking avoids losing the unlock. This is historical textbook code, with atomic release/acquire and word-representation assumptions rather than portable ordinary signed addition.}
+\end{frame}
+
+% User TOC 15b.
+\begin{frame}[label=queue-futex-compare]{Queue lock, futex lock, and two-phase waiting}
+ \small
+ \begin{tabularx}{\textwidth}{@{}lYY@{}}\toprule
+  & OSTEP queued park lock & OSTEP futex mutex \\\midrule
+  Metadata & Explicit library queue + guard & Atomic user word + kernel wait support \\
+  Sleep coordination & \texttt{setpark/park/unpark} & Expected-value compare-and-block \\
+  On unlock & Direct handoff to chosen waiter & Wake contender(s); retry acquisition \\
+  Admission & FIFO after queueing, if FIFO queue & FIFO is not guaranteed \\\bottomrule
+ \end{tabularx}
+ \normalsize\medskip
+ \textbf{Two-phase augmentation:} bounded spinning, then blocking.
+ \important{Adaptive spinning is an implementation choice, not a POSIX promise.}
+ \srcnote{OSTEP \S\S28.14--28.16; futex(2) and FUTEX\_WAKE: \url{https://man7.org/linux/man-pages/man2/FUTEX_WAKE.2const.html}}{Futex is a kernel primitive used to build synchronization, not itself a complete fairness policy. Its waiters are kernel managed, but a user-space algorithm can add an explicit admission policy. The book's wake/retry mutex allows barging. Spin briefly only when useful; a descheduled owner or oversubscribed CPU can make spinning expensive. The book's old Linux snippet spins once; repeated bounded spinning is the generalization.}
+\end{frame}
+
+% User TOC 16.
+\begin{frame}[label=futex-key]{How a futex connects user memory to kernel waiting}
+ \centering
+ \begin{tikzpicture}[node distance=9mm]
+  \node[nodebox] (t1) {T1};
+  \node[nodebox,right=18mm of t1] (word) {user word at \texttt{mutex}\\observed value $v<0$};
+  \node[nodebox,right=18mm of word] (t2) {T2};
+  \draw[arr] (t1)--node[above=4mm,font=\scriptsize]{\texttt{futex\_wait}}(word);
+  \draw[arr] (t2)--node[above=4mm,font=\scriptsize]{\texttt{futex\_wait}}(word);
+  \node[draw,below=15mm of word,align=center,minimum width=65mm,minimum height=14mm] (kernel) {kernel: waiters matched by futex key\\private key: address space + virtual address};
+  \draw[arr] (word)--(kernel);
+  \node[above=8mm of word,font=\small] {same process / shared address space};
+ \end{tikzpicture}
+ \par\smallskip
+ \small \texttt{futex\_wait(mutex, v)}: compare the word with \texttt{v} and block atomically.\par
+ A value mismatch returns immediately; a later store alone does not wake a sleeper.\par
+ Across processes: shared backing + offset; virtual addresses may differ.
+ \srcnote{OSTEP Figure 28.10; futex(2); \url{https://docs.kernel.org/kernel-hacking/locking.html}}{Names now match the textbook bit-31 algorithm: mutex is the pointer and v is the observed negative whole-word value. Negative means held; the low bits count registered slow-path contenders. The user word stays in user memory. Kernel wait structures serve active waits, not a permanently allocated kernel mutex for each word. Matching uses a logical futex key, not a guaranteed separate FIFO queue per word. Private keys include address space and address; shared mappings use backing and offset, so different virtual addresses can identify the same word. Expected-value check and entry to waiting are atomic with respect to other futex operations.}
+\end{frame}
+
+% User TOC 17.
+\begin{frame}[label=modern-mutex]{Modern mutex abstractions: contracts differ}
+ \small
+ \begin{tabularx}{\textwidth}{@{}lYY@{}}\toprule
+  Interface & Useful abstraction & Fairness caveat \\\midrule
+  POSIX mutex & Ownership + synchronization & No universal FIFO order \\
+  C++ \texttt{std::mutex} & Scoped lock guards & Portable interface does not promise FIFO \\
+  Rust \texttt{Mutex<T>} & Guard controls access to data & Do not infer FIFO from the type \\
+  Java \texttt{ReentrantLock} & Optional fair admission mode & Untimed \texttt{tryLock()} may barge \\
+  \bottomrule
+ \end{tabularx}
+ \normalsize\medskip
+ \important{Read the contract; do not infer policy from the word ``mutex.''}
+ \srcnote{POSIX pthread\_mutex\_lock; C++ draft \url{https://eel.is/c++draft/thread.mutex}; Rust \url{https://doc.rust-lang.org/std/sync/struct.Mutex.html}; Java \url{https://docs.oracle.com/en/java/javase/26/docs/api/java.base/java/util/concurrent/locks/ReentrantLock.html}}{Modern libraries usually provide guards or structured cleanup, but algorithm, scheduling, fairness, poisoning, and cancellation guarantees vary. Java fair mode favors longest-waiting contenders and can reduce throughput; scheduler fairness remains separate. Its untimed tryLock can acquire an available lock ahead of queued threads. The C++ and Rust comparison concerns the portable documented interface rather than a claim that no implementation ever uses a fair queue.}
+\end{frame}
+
+% Addition: important modern OS distinction from FIFO fairness.
+\begin{frame}[label=priority-inheritance]{Fairness and priority inheritance solve different problems}
+ \begin{tabularx}{\textwidth}{@{}lY@{}}\toprule
+  Situation & Consequence \\\midrule
+  Low-priority L holds lock & High-priority H blocks on L \\
+  Medium-priority M preempts L & H waits even though H outranks M \\
+  Priority inheritance boosts L & L can run and release the lock \\\bottomrule
+ \end{tabularx}
+ \medskip
+ \begin{itemize}
+  \item FIFO controls overtaking among contenders.
+  \item Priority inheritance limits an inversion through lock ownership.
+  \item Linux has PI futex operations; ordinary futex wait/wake is distinct.
+ \end{itemize}
+ \srcnote{OSTEP priority inversion aside in \S28.14; futex(2), priority-inheritance futexes.}{Priority inheritance temporarily raises the owner's effective priority as needed and can propagate through an ownership chain. It does not promise FIFO acquisition or fix every scheduling problem. A high-priority spinner on a single CPU can stop a lower-priority owner from ever running. Blocking avoids that particular busy-wait deadlock pattern, but medium-priority interference can still require PI.}
+\end{frame}
+
+% User TOC 18a.
+\begin{frame}[fragile,label=list-coarse]{Locked linked lists: a coarse-grained baseline}
+ \begin{columns}[T,onlytextwidth]
+  \begin{column}{.54\textwidth}
+\begin{lstlisting}[style=code]
+int List_Lookup(list_t *L, int key) {
+    int rv = -1;
+    Pthread_mutex_lock(&L->lock);
+    node_t *curr = L->head;
+    while (curr) {
+        if (curr->key == key) {
+            rv = 0;
+            break;
+        }
+        curr = curr->next;
+    }
+    Pthread_mutex_unlock(&L->lock);
+    return rv;
+}
+\end{lstlisting}
+  \end{column}
+  \begin{column}{.42\textwidth}
+   \begin{tikzpicture}[node distance=3mm,scale=.9,transform shape]
+    \node[nodebox] (a) {A};\node[nodebox,right=of a] (b) {B};\node[nodebox,right=of b] (c) {C};
+    \draw[arr](a)--(b);\draw[arr](b)--(c);
+    \node[draw,fit=(a)(c),inner sep=3mm,label=below:{\scriptsize one list lock}] {};
+   \end{tikzpicture}
+  \end{column}
+ \end{columns}
+ \begin{itemize}
+  \item Simple invariant and cleanup discipline.
+  \item Contending traversals serialize; every exit path must unlock.
+ \end{itemize}
+ \srcnote{OSTEP \S29.2, Figures 29.7--29.8. \url{https://pages.cs.wisc.edu/~remzi/OSTEP/threads-locks-usage.pdf}}{Figure 29.8 lookup structure and names retained, using the error-checking Pthread wrappers from Chapter 27. The book prints lowercase pthread calls in this figure. rv=0 means found; rv=-1 means not found. Both outcomes pass through unlock before return. Allocation can be moved outside a lock where safe; early returns still need cleanup. The chapter first establishes correctness, then asks whether finer-grained locking is worth its extra overhead.}
+\end{frame}
+
+% User TOC 18b.
+\begin{frame}[label=list-coupling]{Hand-over-hand locking: acquire next before release current}
+ \centering
+ \begin{tikzpicture}[x=1cm,y=1cm]
+  \foreach \row/\caption in {0/{Hold A},-1.25/{Lock B while holding A},-2.5/{Unlock A; advance to B}} {
+   \node[anchor=east,font=\small] at (0,\row) {\caption};
+   \node[nodebox] at (1.5,\row) {A};\node[nodebox] at (3.5,\row) {B};\node[nodebox] at (5.5,\row) {C};
+   \draw[arr](2.3,\row)--(2.7,\row);\draw[arr](4.3,\row)--(4.7,\row);
+  }
+  \node[nodebox,held] at (1.5,0) {A};
+  \node[nodebox,held] at (1.5,-1.25) {A};\node[nodebox,held] at (3.5,-1.25) {B};
+  \node[nodebox,held] at (3.5,-2.5) {B};
+ \end{tikzpicture}
+ \par\smallskip
+ \small Shading = held node lock. Forward lock order; safe node lifetime; more lock operations.
+ \srcnote{OSTEP \S29.2, hand-over-hand locking / lock coupling.}{The diagram shows traversal, not a complete concurrent deletion algorithm. Acquiring the next node before releasing the current protects the link transition when all operations obey the same protocol. Insertion/deletion and reclamation require compatible rules; do not free nodes still reachable by a traverser. A fixed forward order helps avoid cycles. The extra acquire/release cost can make lock coupling slower than a single list lock, as the chapter emphasizes.}
+\end{frame}

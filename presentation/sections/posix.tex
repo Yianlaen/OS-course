@@ -1,0 +1,79 @@
+\section{POSIX thread interfaces}
+
+% User TOC 4.
+\begin{frame}[label=posix-title]
+ \sectionpage
+ \medskip
+ \begin{center}How to create and control threads?\par\medskip
+  Simple defaults; flexible interfaces.\end{center}
+ \srcnote{OSTEP Chapter 27, opening crux. \url{https://pages.cs.wisc.edu/~remzi/OSTEP/threads-api.pdf}}{The API exposes thread creation and control with defaults for simple cases and attributes and generic pointers for varied tasks. Pthreads is a library interface: not every operation must enter the kernel. The programmer still owns argument lifetime and shared-state synchronization.}
+\end{frame}
+
+% User TOC 5a.
+\begin{frame}[fragile,label=posix-create]{Thread creation and completion}
+\begin{lstlisting}[style=code]
+int pthread_create(pthread_t *thread,
+    const pthread_attr_t *attr,
+    void *(*start_routine)(void *), void *arg);
+int pthread_join(pthread_t thread, void **value_ptr);
+\end{lstlisting}
+ \begin{itemize}
+  \item Function pointer: computation; \texttt{void *}: application data.
+  \item \texttt{NULL} attributes: defaults; \texttt{pthread\_t}: later identification.
+  \item \texttt{join}: caller waits for termination; optional return pointer.
+  \item OSTEP's \texttt{Pthread\_*} calls check errors for us.
+ \end{itemize}
+ \important{Create does not define scheduling order or protect shared data.}
+ \srcnote{OSTEP \S\S27.1--27.2.}{The returned integer is a status code, separate from the thread's returned pointer. The pointer passed as an argument is not deep-copied. Preserve its storage until the worker has finished accessing it. Do not return a pointer into the worker's expired stack. Creating and immediately joining one thread usually offers little concurrency benefit; long-lived workers may be joined only during shutdown.}
+\end{frame}
+
+% User TOC 5b.
+\begin{frame}[fragile,label=posix-mutex]{POSIX mutex and OSTEP's wrapper convention}
+ \begin{columns}[T,onlytextwidth]
+  \begin{column}{.47\textwidth}
+   \textbf{Use the mutex}
+\begin{lstlisting}[style=code]
+pthread_mutex_t lock =
+    PTHREAD_MUTEX_INITIALIZER;
+
+Pthread_mutex_lock(&lock);
+balance = balance + 1;
+Pthread_mutex_unlock(&lock);
+\end{lstlisting}
+  \end{column}
+  \begin{column}{.49\textwidth}
+   \textbf{Capital P: check errors}
+\begin{lstlisting}[style=code]
+void Pthread_mutex_lock(
+    pthread_mutex_t *mutex) {
+    int rc =
+        pthread_mutex_lock(mutex);
+    assert(rc == 0);
+}
+\end{lstlisting}
+  \end{column}
+ \end{columns}
+ \begin{itemize}
+  \item Initialize first; use the same lock for conflicting accesses.
+  \item Only the owner unlocks; destroy after the last user.
+ \end{itemize}
+ \srcnote{OSTEP \S27.3, Figure 27.4; \S28.2.}{The capital-P wrapper calls the real lowercase POSIX function and asserts that it succeeded. Subsequent textbook examples use the same wrapper convention. This toy error policy is suitable only when terminating on failure is acceptable; assertions must be enabled to retain the check. Production programs may require explicit error handling. Mutex lock returns owning the mutex and synchronizes protected data. Types and robust attributes change details; no universal FIFO ordering is promised.}
+\end{frame}
+
+% User TOC 5c.
+\begin{frame}[fragile,label=posix-cv]{POSIX condition variable}
+\begin{lstlisting}[style=code]
+pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
+
+Pthread_mutex_lock(&lock);
+while (ready == 0)
+    Pthread_cond_wait(&cond, &lock);
+Pthread_mutex_unlock(&lock);
+\end{lstlisting}
+ \begin{itemize}
+  \item \texttt{wait}: release mutex and block atomically; return owning it.
+  \item Change \texttt{ready} under \texttt{lock}; then signal \texttt{cond}.
+ \end{itemize}
+ \srcnote{OSTEP \S27.4; POSIX: \url{https://man7.org/linux/man-pages/man3/pthread_cond_wait.3p.html}}{Textbook names lock, cond, and ready retained. ready initially equals zero and is application state, not a bit inside the CV. The updater locks lock, sets ready=1, signals cond, then unlocks. Pthread wrappers check the underlying lowercase API status. The CV section later shows why while, state, and the lock matter. Signaling under the associated lock is the chapter's simple discipline; POSIX does not universally require signal itself to own that mutex.}
+\end{frame}

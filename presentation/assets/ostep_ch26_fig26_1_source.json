@@ -1,0 +1,27 @@
+{
+  "title": "Figure 26.1: Single-Threaded And Multi-Threaded Address Spaces",
+  "authors": [
+    "Remzi H. Arpaci-Dusseau",
+    "Andrea C. Arpaci-Dusseau"
+  ],
+  "book": "Operating Systems: Three Easy Pieces",
+  "source_url": "https://pages.cs.wisc.edu/~remzi/OSTEP/threads-intro.pdf",
+  "printed_page": 2,
+  "pdf_page_index": 1,
+  "extraction": "Original diagram panels rendered directly from the PDF; surrounding explanatory paragraphs and caption omitted. No diagram content redrawn.",
+  "render_scale": 6,
+  "clip_rectangles_pdf_points": {
+    "single_threaded": [
+      62,
+      110,
+      159,
+      280
+    ],
+    "multi_threaded": [
+      259,
+      93,
+      366,
+      280
+    ]
+  }
+}
