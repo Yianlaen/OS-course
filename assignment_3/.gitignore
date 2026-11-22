@@ -1,0 +1,5 @@
+/target/
+/result.json
+/submission.zip
+/src/ans.rs
+/qemu.log

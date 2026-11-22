@@ -9,6 +9,10 @@ mutants.out*/
 qemu.log
 /assignment_1/kernel_callback/user/eval.S
 
+# Assignment 3 starter archive and Python grader cache
+/Assignment3-starter.zip
+/assignment_3/grader/__pycache__/
+
 # Local editor and operating-system files
 .idea/
 **/.vscode/*
