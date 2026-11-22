@@ -1,59 +1,68 @@
-use core::ffi::CStr;
+use core::time::Duration;
 
-use alloc::{collections::btree_map::BTreeMap, vec};
-use log::{debug, info};
-use ostd::{mm::{FallibleVmRead, Vaddr, VmWriter}, sync::WaitQueue};
+use alloc::collections::{BTreeMap, VecDeque};
+use alloc::sync::Arc;
+use ostd::cpu::CpuId;
+use ostd::sync::{LocalIrqDisabled, SpinLock};
+use ostd::task::scheduler::{EnqueueFlags, LocalRunQueue, Scheduler, UpdateFlags};
+use ostd::task::{Task, disable_preempt};
+use ostd::timer::Jiffies;
 
-use alloc::{collections::vec_deque::VecDeque, sync::Arc};
-use ostd::{
-    cpu::CpuId,
-    sync::SpinLock,
-    task::{
-        Task, disable_preempt,
-        scheduler::{EnqueueFlags, LocalRunQueue, Scheduler},
-    },
-};
-
+use crate::error::{Errno, Error, Result};
 use crate::process::Process;
 use crate::syscall::SyscallReturn;
-use crate::{
-    error::{Errno, Error, Result},
-    process::current_process,
-};
 
 pub fn handle_extra_syscall(
     syscall_number: usize,
     args: &[usize; 6],
     current_process: &Arc<Process>,
 ) -> Result<SyscallReturn> {
-    // TODO-DISPATCH：完成两题系统调用分发。
-    // 140: sys_set_priority(which: i32, who: i32, priority: i32) -> Result<()>
-    // 401: sys_timer(millis: usize) -> Result<()>
-    Err(Error::new(Errno::ENOSYS))
+    const SYS_SET_PRIORITY: usize = 140;
+    const SYS_TIMER: usize = 401;
+    const PRIO_PROCESS: usize = 0;
+    match syscall_number {
+        SYS_SET_PRIORITY => {
+            let pid = current_process.pid();
+            let [which, who, priority, ..] = *args;
+            let priority = priority as i32;
+            if which != PRIO_PROCESS || (who != 0 && who != pid) || priority <= 0 {
+                return Err(Error::new(Errno::EINVAL));
+            }
+            do_set_priority(pid, priority as usize)?;
+            Ok(SyscallReturn(0))
+        }
+        SYS_TIMER => {
+            do_timer(args[0]);
+            Ok(SyscallReturn(0))
+        }
+        _ => Err(Error::new(Errno::ENOSYS)),
+    }
 }
 
-// ==========================Timer Syscall Implementation==========================
+// Timer
 
 pub fn do_timer(millis: usize) {
-    // TODO-TIMER：按请求等待并允许其他进程运行。
-    info!("Process requested timer for {} ms", millis);
-    // Here you would implement the actual timer functionality.
-    // For now, we just log the request.
+    let deadline = Jiffies::elapsed().as_duration() + Duration::from_millis(millis as u64);
+    while Jiffies::elapsed().as_duration() < deadline {
+        Task::yield_now();
+    }
 }
 
-// ==========================Set Priority Syscall Implementation==========================
+// Per-process time slices
 
-static PRIORITY_MAP: SpinLock<BTreeMap<usize, usize>> = SpinLock::new(BTreeMap::new());
+const DEFAULT_SLICE_TICKS: usize = 10;
+static PRIORITY_MAP: SpinLock<BTreeMap<usize, usize>, LocalIrqDisabled> =
+    SpinLock::new(BTreeMap::new());
 
 pub fn do_set_priority(pid: usize, priority: usize) -> Result<()> {
-    // TODO-PRIORITY：记录优先级并使其参与实际 RR 时间片。
-    info!("Setting priority of process {} to {}", pid, priority);
-    // Here you would implement the actual priority setting functionality.
-    // For now, we just log the request.
+    if priority == 0 {
+        return Err(Error::new(Errno::EINVAL));
+    }
+    PRIORITY_MAP.lock().insert(pid, priority);
     Ok(())
 }
 
-// ==========================Priority Scheduler Implementation==========================
+// Round-robin scheduler
 
 pub struct PriorityScheduler {
     run_queue: SpinLock<PriorityRunQueue>,
@@ -61,10 +70,13 @@ pub struct PriorityScheduler {
 
 impl Scheduler for PriorityScheduler {
     fn enqueue(&self, runnable: Arc<Task>, _flags: EnqueueFlags) -> Option<CpuId> {
+        let process = runnable.data().downcast_ref::<Arc<Process>>();
+        let pid = process.map(|process| process.pid());
         let mut run_queue = self.run_queue.disable_irq().lock();
         run_queue.entities.push_back(Entity {
             task: runnable,
-            time_slice: TimeSlice::default(),
+            pid,
+            remaining_ticks: 0,
         });
         None
     }
@@ -101,13 +113,17 @@ impl LocalRunQueue for PriorityRunQueue {
         self.current.as_ref().map(|entity| &entity.task)
     }
 
-    fn update_current(&mut self, flags: ostd::task::scheduler::UpdateFlags) -> bool {
+    fn update_current(&mut self, flags: UpdateFlags) -> bool {
+        let Some(current) = self.current.as_mut() else {
+            return flags != UpdateFlags::Tick;
+        };
         match flags {
-            ostd::task::scheduler::UpdateFlags::Tick => {
-                let Some(entity) = self.current.as_mut() else {
-                    return false;
-                };
-                entity.time_slice.elapse()
+            UpdateFlags::Tick => current.tick(),
+            UpdateFlags::Exit => {
+                if let Some(pid) = current.pid {
+                    PRIORITY_MAP.lock().remove(&pid);
+                }
+                true
             }
             _ => true,
         }
@@ -118,7 +134,8 @@ impl LocalRunQueue for PriorityRunQueue {
     }
 
     fn try_pick_next(&mut self) -> Option<&Arc<Task>> {
-        if let Some(current_task) = self.current.replace(self.entities.pop_front()?) {
+        let next = self.entities.pop_front()?;
+        if let Some(current_task) = self.current.replace(next) {
             self.entities.push_back(current_task);
         }
 
@@ -128,20 +145,21 @@ impl LocalRunQueue for PriorityRunQueue {
 
 struct Entity {
     task: Arc<Task>,
-    time_slice: TimeSlice,
+    pid: Option<usize>,
+    remaining_ticks: usize,
 }
 
-#[derive(Default)]
-struct TimeSlice {
-    tick: usize,
-}
-
-impl TimeSlice {
-    const PROCESS_TIME_SLICE: usize = 10;
-
-    fn elapse(&mut self) -> bool {
-        self.tick = (self.tick + 1) % Self::PROCESS_TIME_SLICE;
-
-        self.tick == 0
+impl Entity {
+    fn tick(&mut self) -> bool {
+        if self.remaining_ticks == 0 {
+            // A priority change takes effect at the start of the next slice.
+            let priorities = PRIORITY_MAP.lock();
+            self.remaining_ticks = match self.pid {
+                Some(pid) => priorities.get(&pid).copied().unwrap_or(DEFAULT_SLICE_TICKS),
+                None => DEFAULT_SLICE_TICKS,
+            };
+        }
+        self.remaining_ticks -= 1;
+        self.remaining_ticks == 0
     }
 }
