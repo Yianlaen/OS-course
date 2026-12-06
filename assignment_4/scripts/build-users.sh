@@ -2,7 +2,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p target/user_prog
-for f in user/*.c; do riscv64-linux-gnu-gcc -static -O2 -Werror=implicit-function-declaration -Werror=incompatible-pointer-types "$f" -o "target/user_prog/$(basename "$f" .c)"; done
+for f in user/*.c; do
+    zig cc -target riscv64-linux-musl -static -O2 \
+        -Werror=implicit-function-declaration -Werror=incompatible-pointer-types \
+        "$f" -o "target/user_prog/$(basename "$f" .c)"
+done
 python3 - <<'PY'
 from pathlib import Path
 names=sorted(p.stem for p in Path('user').glob('*.c'))
