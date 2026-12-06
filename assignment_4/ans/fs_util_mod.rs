@@ -1,6 +1,6 @@
-use alloc::{string::String, sync::Arc};
+use alloc::{collections::VecDeque, string::String, sync::Arc, vec::Vec};
 
-use crate::error::Result;
+use crate::error::{Errno, Error, Result};
 use crate::fs::{FileLike, Inode, InodeType};
 
 pub struct FileInode {
@@ -25,72 +25,97 @@ impl FileLike for FileInode {
 
 #[derive(Debug)]
 pub struct PathString {
-    inner: String,
-    location: usize,
+    components: VecDeque<String>,
 }
 
 impl PathString {
-    pub fn new(mut s: String) -> Self {
-        while s.starts_with('/') {
-            s.remove(0);
-        }
-
-        while s.ends_with('/') {
-            s.pop();
-        }
-
+    pub fn new(path: String) -> Self {
         Self {
-            inner: s,
-            location: 0,
+            components: path
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect(),
         }
     }
 
-    pub fn lookup<'a>(&mut self, start: &'a dyn Inode) -> Result<Arc<dyn Inode>> {
-        let mut current = if self.peek().is_none() {
-            return Ok(start.lookup("")?);
-        } else {
-            start.lookup(&self.next().unwrap())?
-        };
-
-        while let Some(name) = self.next() {
-            let next_inode = current.lookup(&name)?;
-            current = next_inode;
-        }
-        Ok(current)
+    pub fn lookup(&mut self, root: &dyn Inode) -> Result<Arc<dyn Inode>> {
+        self.resolve(root, None)
     }
 
-    pub fn create<'a>(&mut self, start: &'a dyn Inode, type_: InodeType) -> Result<Arc<dyn Inode>> {
-        let mut last_name = String::new();
-        let mut current = start;
-        let mut next_inode;
+    pub fn create(&mut self, root: &dyn Inode, kind: InodeType) -> Result<Arc<dyn Inode>> {
+        self.resolve(root, Some(kind))
+    }
+
+    fn resolve(&mut self, root: &dyn Inode, create: Option<InodeType>) -> Result<Arc<dyn Inode>> {
+        const MAX_SYMLINKS: usize = 40;
+        if self.is_empty() {
+            return Err(Error::new(Errno::ENOENT));
+        }
+        let mut ancestors: Vec<Arc<dyn Inode>> = Vec::new();
+        let mut followed = 0;
         while let Some(name) = self.next() {
-            if self.peek().is_none() {
-                last_name = name;
-                break;
+            let parent = ancestors.last().map(Arc::as_ref).unwrap_or(root);
+            if parent.typ() != InodeType::Directory {
+                return Err(Error::new(Errno::ENOTDIR));
             }
-            next_inode = current.lookup(&name)?;
-            current = next_inode.as_ref();
+            if name == "." {
+                continue;
+            }
+            if name == ".." {
+                ancestors.pop();
+                continue;
+            }
+
+            let node = match (self.is_empty(), create) {
+                (true, Some(InodeType::File)) => parent.create(&name, InodeType::File)?,
+                (true, Some(kind)) => return parent.create(&name, kind),
+                _ => parent.lookup(&name)?,
+            };
+            if node.typ() != InodeType::SymbolLink {
+                ancestors.push(node);
+                continue;
+            }
+
+            if followed == MAX_SYMLINKS {
+                return Err(Error::new(Errno::ELOOP));
+            }
+            followed += 1;
+            let target = node.read_link()?;
+            if target.is_empty() {
+                return Err(Error::new(Errno::ENOENT));
+            }
+            if target.starts_with('/') {
+                ancestors.clear();
+            }
+            // Prepend the target, preserving the suffix after the link.
+            for part in target.rsplit('/').filter(|s| !s.is_empty()) {
+                self.components.push_front(String::from(part));
+            }
         }
 
-        let new_inode = current.create(&last_name, type_)?;
-        Ok(new_inode)
+        // Both syscall entry points start at the mounted root. A link to "/"
+        // or a path ending in ".." can finish there without a child inode.
+        let node = ancestors
+            .pop()
+            .or_else(|| crate::fs::ROOT.get().map(|fs| fs.root_inode()))
+            .ok_or_else(|| Error::new(Errno::ENOENT))?;
+        match create {
+            Some(InodeType::File) if node.typ() == InodeType::Directory => {
+                Err(Error::new(Errno::EISDIR))
+            }
+            // Exclusive creation already returned above unless the name was "." or "..".
+            Some(InodeType::Directory | InodeType::SymbolLink) => Err(Error::new(Errno::EEXIST)),
+            _ => Ok(node),
+        }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.inner.is_empty()
+        self.components.is_empty()
     }
 
     pub fn peek(&self) -> Option<String> {
-        if self.location >= self.inner.len() {
-            return None;
-        }
-        let bytes = self.inner.as_bytes();
-        let mut next_location = self.location;
-        while next_location < bytes.len() && bytes[next_location] != b'/' {
-            next_location += 1;
-        }
-        let part = String::from(&self.inner[self.location..next_location]);
-        Some(part)
+        self.components.front().cloned()
     }
 }
 
@@ -98,17 +123,7 @@ impl Iterator for PathString {
     type Item = String;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.location >= self.inner.len() {
-            return None;
-        }
-        let bytes = self.inner.as_bytes();
-        let mut next_location = self.location;
-        while next_location < bytes.len() && bytes[next_location] != b'/' {
-            next_location += 1;
-        }
-        let part = String::from(&self.inner[self.location..next_location]);
-        self.location = next_location + 1; // Skip the '/'
-        Some(part)
+        self.components.pop_front()
     }
 }
 

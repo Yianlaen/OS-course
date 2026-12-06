@@ -1,5 +1,5 @@
 use alloc::{
-    collections::btree_map::BTreeMap,
+    collections::btree_map::{BTreeMap, Entry},
     string::{String, ToString},
     sync::Arc,
     vec::Vec,
@@ -20,24 +20,18 @@ pub struct RamInode {
 enum Inner {
     File(Mutex<Vec<u8>>),
     Directory(RwMutex<BTreeMap<String, Arc<RamInode>>>),
+    Symlink(Mutex<String>),
 }
 
 impl RamInode {
-    fn new_file() -> Arc<Self> {
-        Arc::new(RamInode {
-            inner: Inner::File(Mutex::new(Vec::new())),
-            metadata: InodeMeta {
-                size: 0,
-                atime: core::time::Duration::new(0, 0),
-                mtime: core::time::Duration::new(0, 0),
-                ctime: core::time::Duration::new(0, 0),
-            },
-        })
-    }
-
-    fn new_directory() -> Arc<Self> {
-        Arc::new(RamInode {
-            inner: Inner::Directory(RwMutex::new(BTreeMap::new())),
+    fn new(kind: InodeType) -> Arc<Self> {
+        let inner = match kind {
+            InodeType::File => Inner::File(Mutex::new(Vec::new())),
+            InodeType::Directory => Inner::Directory(RwMutex::new(BTreeMap::new())),
+            InodeType::SymbolLink => Inner::Symlink(Mutex::new(String::new())),
+        };
+        Arc::new(Self {
+            inner,
             metadata: InodeMeta {
                 size: 0,
                 atime: core::time::Duration::new(0, 0),
@@ -97,6 +91,7 @@ impl Inode for RamInode {
         match &self.inner {
             Inner::File(data) => data.lock().len(),
             Inner::Directory(_) => 12,
+            Inner::Symlink(target) => target.lock().len(),
         }
     }
 
@@ -120,29 +115,36 @@ impl Inode for RamInode {
             return Err(Error::new(Errno::ENOTDIR));
         };
 
-        let inode = match type_ {
-            InodeType::File => RamInode::new_file(),
-            InodeType::Directory => RamInode::new_directory(),
-            InodeType::SymbolLink => todo!(),
+        let mut entries = entries.write();
+        let inode = match entries.entry(name.to_string()) {
+            Entry::Vacant(entry) => entry.insert(Self::new(type_)).clone(),
+            // open(O_CREAT) also opens an existing entry.
+            Entry::Occupied(entry) if type_ == InodeType::File => entry.get().clone(),
+            Entry::Occupied(_) => return Err(Error::new(Errno::EEXIST)),
         };
-
-        entries.write().insert(name.to_string(), inode.clone());
-
         Ok(inode)
     }
 
     fn read_link(&self) -> Result<String> {
-        todo!()
+        match &self.inner {
+            Inner::Symlink(target) => Ok(target.lock().clone()),
+            _ => Err(Error::new(Errno::EINVAL)),
+        }
     }
 
     fn write_link(&self, target: &str) -> Result<()> {
-        todo!()
+        let Inner::Symlink(path) = &self.inner else {
+            return Err(Error::new(Errno::EINVAL));
+        };
+        *path.lock() = target.to_string();
+        Ok(())
     }
 
     fn typ(&self) -> InodeType {
         match &self.inner {
             Inner::Directory(_) => InodeType::Directory,
             Inner::File(_) => InodeType::File,
+            Inner::Symlink(_) => InodeType::SymbolLink,
         }
     }
 }
@@ -154,7 +156,7 @@ pub struct RamFS {
 impl RamFS {
     pub fn new() -> Self {
         RamFS {
-            root: RamInode::new_directory(),
+            root: RamInode::new(InodeType::Directory),
         }
     }
 }
